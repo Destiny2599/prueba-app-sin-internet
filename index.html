@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1f6feb">
+  <title>Prueba app sin internet</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icono-192.png">
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; max-width: 520px; margin: auto; }
+    h1 { font-size: 1.2rem; }
+    #conexion { padding: 6px 10px; border-radius: 6px; font-size: .9rem; display: inline-block; }
+    .en-linea { background: #dafbe1; color: #116329; }
+    .sin-red { background: #ffebe9; color: #a40e26; }
+    form { display: flex; gap: 8px; margin: 16px 0; }
+    input { flex: 1; padding: 10px; font-size: 1rem; }
+    button { padding: 10px 14px; font-size: 1rem; }
+    ul { list-style: none; padding: 0; }
+    li { border-bottom: 1px solid #ddd; padding: 8px 0; }
+    .estado { font-size: .8rem; font-weight: bold; }
+    .pendiente { color: #9a6700; }
+    .enviado { color: #116329; }
+    small { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>Prueba app sin internet</h1>
+  <span id="conexion"></span>
+  <form id="formulario">
+    <input id="texto" placeholder="Escribe algo" required autocomplete="off">
+    <button>Guardar</button>
+  </form>
+  <button id="reintentar" type="button">Enviar pendientes ahora</button>
+  <ul id="lista"></ul>
+
+  <script src="cola.js"></script>
+  <script>
+    // Cada cuánto se reintenta mientras la página está abierta.
+    const REINTENTO_MS = 30000;
+    let enviando = false;
+
+    // Registra el service worker (abre sin internet y reintenta en segundo plano).
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js');
+      navigator.serviceWorker.addEventListener('message', mostrar);
+    }
+
+    // Guardar: primero en el celular, después se intenta subir.
+    document.getElementById('formulario').addEventListener('submit', async e => {
+      e.preventDefault();
+      const campo = document.getElementById('texto');
+      await guardarRegistro({
+        id: crypto.randomUUID(), // ID único: el servidor lo usa para no duplicar
+        texto: campo.value.trim(),
+        fechaCelular: new Date().toISOString(),
+        estado: 'pendiente',
+        intentos: 0
+      });
+      campo.value = '';
+      await mostrar();
+      pedirSincronizacion();
+      intentarEnviar();
+    });
+
+    document.getElementById('reintentar').addEventListener('click', intentarEnviar);
+
+    // Le pide al navegador que avise al service worker cuando haya red,
+    // aunque se cierre la app (solo Android + Chrome; en iPhone no existe).
+    async function pedirSincronizacion() {
+      const sw = await navigator.serviceWorker?.ready;
+      if (sw && 'sync' in sw) sw.sync.register('enviar').catch(() => {});
+    }
+
+    async function intentarEnviar() {
+      if (enviando || !navigator.onLine) return;
+      enviando = true;
+      try { await enviarPendientes(); } finally { enviando = false; }
+      mostrar();
+    }
+
+    async function mostrar() {
+      const conexion = document.getElementById('conexion');
+      conexion.textContent = navigator.onLine ? 'Con conexión' : 'Sin conexión';
+      conexion.className = navigator.onLine ? 'en-linea' : 'sin-red';
+
+      const registros = await listarRegistros();
+      document.getElementById('lista').innerHTML = registros.map(r => `
+        <li>
+          <span class="estado ${r.estado}">${r.estado.toUpperCase()}</span>
+          ${escapar(r.texto)}<br>
+          <small>${new Date(r.fechaCelular).toLocaleString('es-MX')} · intentos: ${r.intentos}${r.error ? ' · ' + escapar(r.error) : ''}</small>
+        </li>`).join('');
+    }
+
+    function escapar(t) {
+      return t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    }
+
+    window.addEventListener('online', () => { mostrar(); intentarEnviar(); });
+    window.addEventListener('offline', mostrar);
+    setInterval(intentarEnviar, REINTENTO_MS);
+    mostrar();
+    intentarEnviar();
+  </script>
+</body>
+</html>
